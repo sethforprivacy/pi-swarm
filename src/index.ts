@@ -13,6 +13,7 @@ import { type ControllerOptions, SwarmController } from "./controller/controller
 import { hasCommit, repoRoot } from "./controller/git.ts";
 import { SCENES, type Scene } from "./fixtures/gguf-peek.ts";
 import { parseBash } from "./guard.ts";
+import { herdrTui, installProgramStatusFilter, programStatus } from "./herdr.ts";
 import { formatEntry, formatPage, postedText } from "./member.ts";
 import { type ModelContext, modelChoices, modelMention, resolveModelSpec } from "./models.ts";
 import {
@@ -340,6 +341,21 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// The user's session is the coordinator. Its activity is tracked whether or not a swarm runs,
 		// because swarm_plan starts the swarm in the middle of a coordinator turn.
 		let coordinatorActive = false;
+		// Herdr desktop (herdr-core) reads Pi's OSC 7501 program status. While a swarm runs, keep it
+		// `working` between coordinator turns and report `done` once when the run ends, instead of
+		// pinging on every worker handoff/coordinator wake.
+		let herdrStatusTui = false;
+		let herdrSwarmActive = false;
+		let restoreHerdrStatus: (() => void) | undefined;
+		const syncHerdrSwarm = () => {
+			const phase = live?.snapshot()?.phase;
+			const active = phase === "planned" || phase === "running" || phase === "stalled";
+			if (active === herdrSwarmActive) return;
+			herdrSwarmActive = active;
+			if (!herdrStatusTui) return;
+			if (active) process.stdout.write(programStatus("working"));
+			else if (!coordinatorActive) process.stdout.write(programStatus("done"));
+		};
 		let turnUsage: Usage = ZERO_USAGE;
 		// The coordinator session's usage when its current turn started: a run started mid-turn counts
 		// the turn from there.
@@ -455,6 +471,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		// Keep the tray and footer status in step with whichever source is showing.
 		const refresh = () => {
+			syncHerdrSwarm();
 			const ctx = uiCtx;
 			if (!ctx?.hasUI) return;
 			const snap = active();
@@ -559,12 +576,23 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 
 		pi.on("session_start", (_event, ctx) => {
 			uiCtx = ctx;
+			herdrStatusTui = herdrTui(ctx.mode);
+			if (herdrStatusTui) {
+				restoreHerdrStatus ??= installProgramStatusFilter(() => herdrSwarmActive);
+			} else {
+				restoreHerdrStatus?.();
+				restoreHerdrStatus = undefined;
+			}
 			policy = loadPolicy(ctx.cwd, (m) => ctx.hasUI && ctx.ui.notify(`swarm policy: ${m}`, "warning"));
 		});
 		pi.on("session_shutdown", async () => {
 			trayTui = undefined;
 			uiCtx = undefined;
 			if (running()) await live?.stop();
+			herdrSwarmActive = false;
+			herdrStatusTui = false;
+			restoreHerdrStatus?.();
+			restoreHerdrStatus = undefined;
 		});
 
 		// The coordinator's own turns count toward the swarm's turn limit, and its cost toward the budget.
@@ -803,6 +831,8 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			fixture.clear();
 			live = swarm;
 			swarm.subscribe(refresh);
+			// Report working from the start of member spawning, before the planning/command turn settles.
+			syncHerdrSwarm();
 			// Reserve the coordinator's slot before members start, and charge the planning turn so far.
 			usageTarget = swarm;
 			swarm.setCoordinatorBusy(coordinatorActive);
