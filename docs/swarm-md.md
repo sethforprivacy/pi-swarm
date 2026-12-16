@@ -54,6 +54,8 @@ Put settings in `.pi/swarm.json` in your project, or in `~/.pi/agent/swarm.json`
 
 ```json
 {
+	"swarmModel": "vllm/qwen4-35b-a3b",
+	"maxWorkers": 3,
 	"maxActiveTurns": 4,
 	"budgetUsd": 2,
 	"board": { "maxLen": 4000, "minPostGapS": 5, "maxPosts": 40, "wake": ["mention"] },
@@ -64,16 +66,31 @@ Put settings in `.pi/swarm.json` in your project, or in `~/.pi/agent/swarm.json`
 }
 ```
 
-| Setting                                           | Default           | Does                                                                                                             |
-| ------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `maxActiveTurns`                                  | 2                 | Member turns in flight at once, the coordinator's included; other wakes queue                                    |
-| `budgetUsd`                                       | none              | No new turn starts once the spend so far, plus a reserve for each turn in flight, would reach it                 |
-| `merge`                                           | `user`            | `user`: the coordinator proposes the merge and you run it. `coordinator`: it merges after you approve            |
-| `userPosts`                                       | `via-coordinator` | `via-coordinator`: you talk to the coordinator, which relays. `direct`: the board also lets you post             |
-| `stallTriage`                                     | `shortcut`        | On a stall, show an alert and `alt+t` (`shortcut`), or open triage (`auto-open`)                                 |
-| `board`                                           | `wake: mention`   | Post limits that `post_message` enforces, and who a post wakes (below)                                           |
-| `timeLimitMinutes`, `warnMinutes`, `finalMinutes` | none, 10, 3       | A timed run warns everyone `warnMinutes` before the end, then sends a final round and stops after `finalMinutes` |
-| `keepGoing`                                       | false             | Sends the coordinator back to work when every member is parked and time is left                                  |
+## Swarm model and worker count
+
+The session model plans and coordinates; the spawned workers and verifier can run on another model. Leave `swarmModel` unset to use the session model everywhere. To run, say, DeepSeek on `max` as the coordinator and Qwen4 workers on a local vLLM lane, start Pi on DeepSeek and put `"swarmModel": "vllm/qwen4-35b-a3b"` in `~/.pi/agent/swarm.json` (or the project's `.pi/swarm.json`). The plan card shows both models and has a **Change swarm model** choice alongside **Edit a brief** and Start; the picker uses the session's scoped models (`enabledModels` / `/scoped-models`) first, else every available model. Changing the swarm model never changes the session's model.
+
+For one run, the goal can also name a model, or options can lead the command:
+
+```text
+/swarm Build the parser with qwen4-35b-a3b
+/swarm --model vllm/qwen4-35b-a3b --workers 2 Build the parser
+```
+
+Precedence for the initial swarm model is: `--model` / `--swarm-model`, a model id named in the goal, `swarmModel` from `swarm.json`, then the session model. `maxWorkers` (default 3) is the most workers the planner may create — the verifier is not counted — and the planning prompt lets the session model choose the optimal number from 1 up to that cap. `--workers N` overrides the cap for one run. `maxActiveTurns` separately limits how many member turns run at once so local servers with slot limits are not over-subscribed.
+
+| Setting                                           | Default           | Does                                                                                                                       |
+| ------------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `swarmModel`                                      | session model     | Model for spawned workers and verifier (`provider/model` or a unique model id); the coordinator stays on the session model |
+| `maxWorkers`                                      | 3                 | Most workers the planner may create (verifier excluded); the session model picks the optimal count up to it                |
+| `maxActiveTurns`                                  | 2                 | Member turns in flight at once, the coordinator's included; other wakes queue                                              |
+| `budgetUsd`                                       | none              | No new turn starts once the spend so far, plus a reserve for each turn in flight, would reach it                           |
+| `merge`                                           | `user`            | `user`: the coordinator proposes the merge and you run it. `coordinator`: it merges after you approve                      |
+| `userPosts`                                       | `via-coordinator` | `via-coordinator`: you talk to the coordinator, which relays. `direct`: the board also lets you post                       |
+| `stallTriage`                                     | `shortcut`        | On a stall, show an alert and `alt+t` (`shortcut`), or open triage (`auto-open`)                                           |
+| `board`                                           | `wake: mention`   | Post limits that `post_message` enforces, and who a post wakes (below)                                                     |
+| `timeLimitMinutes`, `warnMinutes`, `finalMinutes` | none, 10, 3       | A timed run warns everyone `warnMinutes` before the end, then sends a final round and stops after `finalMinutes`           |
+| `keepGoing`                                       | false             | Sends the coordinator back to work when every member is parked and time is left                                            |
 
 `swarm_finish` is refused until the work is done: no member's turn is in progress, the workers have landed work (commits on the team branch, or files in each worker's folder outside git), and the verifier has signed off on the latest of it with a `result` post to @coordinator (in git, naming the branch's latest commit, posted while the verifier's checkout was at it, with its last bash command run there too: the controller records both with each sign-off, and a checkout the controller moved after the verifier's last command does not count as tested). Outside git, a sign-off counts when the verifier's own folder holds every worker's files, unchanged (content and execute bits) and at the same paths, they were all there unchanged both before its last bash command started and after it ended (so files copied in by that command are not counted as tested; its own files, such as test output, do not matter), and the workers' files have not changed since; two workers with different files at one path cannot be signed off, and generated files such as `__pycache__` do not count. Who handed off to whom does not matter. The refusal lists what is missing. In a timed run it is also refused before the last `warnMinutes`, and the coordinator's prompt and wake messages (`{{finish}}`, `{{finish_now}}`) state the minutes left. The coordinator can finish early only by naming a blocker (`swarm_finish`'s `blocker`), which goes on the board. A run that cannot go on ends by itself, as `stopped`, and says why, what a finish still lacks, the budget left and what you can do: when the budget has no room for another member turn and no member is mid-turn (once the coordinator is idle, or at its next post or refused `swarm_finish`), when no worker or verifier is running, or after `swarm_finish` is refused three times in a row with no member posting or landing anything in between. When `swarm_finish` was refused and then every member stopped with no wake pending, the monitor (on its next round) wakes whoever can act on what the refusal lacked, with its reason: the members it names, or the coordinator once members have acted since. With `keepGoing`, no keep-going message is sent while this is pending. It sends at most two such wakes in a run, never the same one twice with nothing changed, and ends the run the next time it finds it stuck. The coordinator's turn also ends after its fifth post (or refused attempt) in a turn with no member posting, since members read posts only once its turn ends, and when it has no posts left. Waiting is bounded too: a `read_board` that returns an empty page, or the same page it already read in this turn with nothing posted since (the page is still returned; paging through history is not a wait), or a bash command that runs `sleep` (by the commands it runs, not its text; refused while a swarm runs), is a wait, and the third wait in a turn ends it. Once a turn ends this way, every later tool call in it is refused; a reply that still has calls Pi ran or refused on its own (malformed arguments, say) aborts the turn. Messages you queued meanwhile are kept: Pi's abort puts them back in the editor, and pi-swarm takes them out again and sends them once the turn has settled.
 

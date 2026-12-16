@@ -5,7 +5,7 @@ Run a small pi-swarm team on your own machine: a coordinator, two workers and a 
 ## 1. Install pi-swarm
 
 ```sh
-pi install git:github.com/huggingface/pi-swarm
+pi install git:github.com/sethforprivacy/pi-swarm
 ```
 
 If you installed pi-swarm from a local clone before, remove that copy first: `pi list` shows its path, and `pi remove` takes it. Two copies register the same tools and conflict.

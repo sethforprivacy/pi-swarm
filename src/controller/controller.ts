@@ -134,6 +134,8 @@ export interface RunResults {
 	model: string;
 	provider: string;
 	pin?: string;
+	/** The user's session model, when it differs from (or was recorded beside) the swarm model. */
+	coordinatorModel?: { model: string; provider: string; pin?: string };
 	outcome: "done" | "stopped" | "failed";
 	summary?: string;
 	startedAt: string;
@@ -1197,7 +1199,11 @@ export class SwarmController implements SwarmSource {
 		const cap = this.opts.policy.budgetUsd;
 		if (!cap) return true;
 		const p = this.plan.model.price;
-		const reserve = Math.max(this.maxTurnCost, (20_000 * p.input + 2_000 * p.output) / 1e6);
+		const cp = this.plan.coordinatorModel?.price ?? p;
+		const reserve = Math.max(
+			this.maxTurnCost,
+			Math.max((20_000 * p.input + 2_000 * p.output) / 1e6, (20_000 * cp.input + 2_000 * cp.output) / 1e6),
+		);
 		return this.spent() + reserve * turns < cap;
 	}
 
@@ -2041,6 +2047,7 @@ export class SwarmController implements SwarmSource {
 	): RunResults {
 		const end = this.clock();
 		const model = this.plan.model;
+		const coordinator = this.plan.coordinatorModel;
 		const members: RunResults["members"] = {};
 		for (const m of this.members.values()) {
 			members[m.plan.id] = {
@@ -2068,6 +2075,15 @@ export class SwarmController implements SwarmSource {
 			model: fullModelId(model),
 			provider: model.provider,
 			...(model.pin ? { pin: model.pin } : {}),
+			...(coordinator
+				? {
+						coordinatorModel: {
+							model: fullModelId(coordinator),
+							provider: coordinator.provider,
+							...(coordinator.pin ? { pin: coordinator.pin } : {}),
+						},
+					}
+				: {}),
 			outcome,
 			...(summary ? { summary } : {}),
 			...(this.stuckDetails ? { cannotGoOn: this.stuckDetails } : {}),

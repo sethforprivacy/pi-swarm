@@ -113,7 +113,7 @@ export interface BoardEntry {
 	wake?: MemberId[];
 }
 
-/** The single model binding every member shares. */
+/** A model binding the swarm members (or the coordinator session) use. */
 export interface HostedModel {
 	/** Pi provider id, e.g. `llamacpp`. */
 	provider: string;
@@ -160,7 +160,10 @@ export interface PlanMember {
 export interface SwarmPlan {
 	id: string;
 	goal: string;
+	/** The model the spawned workers, verifier and retries run on. */
 	model: HostedModel;
+	/** The user's session model when known: the coordinator stays on it. Unset means same as `model`. */
+	coordinatorModel?: HostedModel;
 	members: PlanMember[];
 	boardPath: string;
 	estimatedCostUsd?: number;
@@ -190,6 +193,12 @@ export interface SwarmSnapshot {
 }
 
 export const fullModelId = (m: HostedModel): string => (m.pin ? `${m.model}:${m.pin}` : m.model);
+
+/** True when the coordinator's session model and the spawned swarm members' model differ. */
+export function hasSplitModels(plan: SwarmPlan): boolean {
+	const c = plan.coordinatorModel;
+	return Boolean(c && (fullModelId(c) !== fullModelId(plan.model) || c.provider !== plan.model.provider));
+}
 
 export const totals = (members: readonly MemberView[]): Usage =>
 	members.reduce((acc, m) => addUsage(acc, m.usage), ZERO_USAGE);

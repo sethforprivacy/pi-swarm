@@ -2,7 +2,7 @@
 
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { SwarmPolicy } from "../policy.ts";
-import { fullModelId, type PlanMember, type SwarmPlan } from "../types.ts";
+import { fullModelId, hasSplitModels, type PlanMember, type SwarmPlan } from "../types.ts";
 import { cell, clip, type RenderKit, tokens, usd } from "./format.ts";
 import { routeLabel } from "./model.ts";
 
@@ -10,6 +10,10 @@ import { routeLabel } from "./model.ts";
 export const NO_GIT_NOTICE = "No git repo: members work in their own subfolders";
 /** The plan card's notice for a git repository with no commits yet. */
 export const SNAPSHOT_NOTICE = "No commits yet: worktrees branch from a snapshot of your files";
+/** The plan card's choice to pick a different model for the spawned members. */
+export const CHANGE_MODEL_CHOICE = "Change swarm model";
+/** The plan card's choice to edit one member's brief. */
+export const EDIT_BRIEF_CHOICE = "Edit a brief";
 
 export function workspaceLabel(m: PlanMember): string {
 	switch (m.workspace.kind) {
@@ -62,7 +66,7 @@ export function planLines(
 				title +
 					t.fg(
 						"muted",
-						` · ${fullModelId(plan.model)} · ${worktrees ? `${worktrees} worktrees` : plan.noGit ? "own subfolders, no git" : "shared checkout"}`,
+						` · ${fullModelId(plan.model)}${hasSplitModels(plan) ? ` (session ${fullModelId(plan.coordinatorModel!)})` : ""} · ${worktrees ? `${worktrees} worktrees` : plan.noGit ? "own subfolders, no git" : "shared checkout"}`,
 					) +
 					t.fg("dim", " (ctrl+o to expand)"),
 				width,
@@ -76,11 +80,25 @@ export function planLines(
 	wrapTextWithAnsi(plan.goal, Math.max(20, width - 11)).forEach((g, i) => {
 		lines.push((i === 0 ? label("goal") : " ".repeat(11)) + g);
 	});
-	lines.push(
-		label("model") +
-			fullModelId(m) +
-			t.fg("muted", ` · ${routeLabel(m)} for every member and retry · ${tokens(m.contextWindow)} context`),
-	);
+	if (hasSplitModels(plan)) {
+		const c = plan.coordinatorModel!;
+		lines.push(
+			label("swarm") +
+				fullModelId(m) +
+				t.fg("muted", ` · ${routeLabel(m)} for every member and retry · ${tokens(m.contextWindow)} context`),
+		);
+		lines.push(
+			label("session") +
+				fullModelId(c) +
+				t.fg("muted", ` · ${routeLabel(c)} · coordinator stays on this model · ${tokens(c.contextWindow)} context`),
+		);
+	} else {
+		lines.push(
+			label("model") +
+				fullModelId(m) +
+				t.fg("muted", ` · ${routeLabel(m)} for every member and retry · ${tokens(m.contextWindow)} context`),
+		);
+	}
 	const shared = plan.members.some((x) => x.workspace.kind === "shared");
 	lines.push(
 		plan.noGit
@@ -129,7 +147,8 @@ export function startChoices(plan: SwarmPlan): string[] {
 	const shared = plan.members.some((m) => m.workspace.kind === "shared");
 	return [
 		`Start  · spawns ${spawned} Pi members (pi --mode rpc) on ${fullModelId(plan.model)}${worktrees ? `, creates ${worktrees} worktrees` : ""}`,
-		"Edit a brief",
+		CHANGE_MODEL_CHOICE,
+		EDIT_BRIEF_CHOICE,
 		// Without git there are no worktrees to switch from; without a commit, no checkout to share.
 		...(plan.noGit || plan.snapshot
 			? []

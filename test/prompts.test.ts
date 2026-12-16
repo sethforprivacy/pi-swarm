@@ -241,6 +241,33 @@ describe("repo-relative paths", () => {
 		expect(relativeBriefs(same, "/work/app")).toEqual({ plan: same, changed: [] });
 	});
 
+	it("lets the planner choose the optimal worker count up to the configured cap", () => {
+		const text = planningPrompt("g", { maxWorkers: 5 });
+		expect(text).toContain("1-5 workers");
+		expect(text).toContain("pick the optimal number for this work");
+		expect(text).toContain("at most 5 workers");
+		expect(planningPrompt("g", { maxWorkers: 1 })).toContain("at most 1 worker");
+		expect(planningPrompt("g", { maxWorkers: 1 })).toContain("1 worker (pick the optimal number");
+	});
+
+	it("refuses a plan with more workers than the cap, and records the coordinator's model separately", () => {
+		const { pin: _pin, ...base } = MODEL;
+		const coordinator = { ...base, provider: "vllm", model: "deepseek-v4.1-flash", route: "vllm" };
+		const input = {
+			id: "t",
+			goal: "g",
+			members: [
+				{ id: "worker-1", role: "worker" as const, brief: "a" },
+				{ id: "worker-2", role: "worker" as const, brief: "b" },
+				{ id: "verifier", role: "verifier" as const, brief: "c" },
+			],
+		};
+		expect(() => buildPlan(input, MODEL, { maxWorkers: 1 })).toThrow(/at most 1 worker.*plan has 2/);
+		const p = buildPlan(input, MODEL, { maxWorkers: 2, coordinatorModel: coordinator });
+		expect(p.model).toEqual(MODEL);
+		expect(p.coordinatorModel).toEqual(coordinator);
+	});
+
 	it("tells the planner and the coordinator to name files repo-relative", () => {
 		expect(planningPrompt("g")).toMatch(/relative to the repository root.*never by absolute path/);
 		expect(planningPrompt("g")).toMatch(

@@ -76,10 +76,10 @@ Then install Node, llama.cpp, `jq` (used by the server check), Pi and pi-swarm:
 ```sh
 brew install node llama.cpp jq
 npm i -g @earendil-works/pi-coding-agent@1.9.1 --before=2026-12-11
-pi install git:github.com/huggingface/pi-swarm
+pi install git:github.com/sethforprivacy/pi-swarm
 ```
 
-`node -v` should print v22.19.0 or later, and `pi --version` should print `1.9.1`. With nvm instead of Homebrew's Node: `nvm install 22 && nvm alias default 22`. `--before` keeps npm to versions published before that date, so a registry that refuses recent releases (`E451`) still serves every dependency. `pi install git:github.com/huggingface/pi-swarm` clones it into `~/.pi/agent/git/github.com/huggingface/pi-swarm`; `pi update` pulls the latest. Members commit their work, so set `git config --global user.name` and `user.email` if they are empty.
+`node -v` should print v22.19.0 or later, and `pi --version` should print `1.9.1`. With nvm instead of Homebrew's Node: `nvm install 22 && nvm alias default 22`. `--before` keeps npm to versions published before that date, so a registry that refuses recent releases (`E451`) still serves every dependency. `pi install git:github.com/sethforprivacy/pi-swarm` clones it into `~/.pi/agent/git/github.com/sethforprivacy/pi-swarm`; `pi update` pulls the latest. Members commit their work, so set `git config --global user.name` and `user.email` if they are empty.
 
 ### Check the server
 
@@ -113,7 +113,7 @@ In your project folder, start Pi on the local model and plan as usual:
 pi --provider llamacpp --model qwen3.5-9b
 ```
 
-`/swarm <goal>` asks the model for 2–4 members. With `-np 4`, ask for two workers and a verifier in the goal. With `-np 3`, ask for two workers and no verifier. Requests beyond the slot count wait in `llama-server`'s queue. Without `pi install`, load the extension for one session with `pi -e git:github.com/huggingface/pi-swarm`.
+`/swarm <goal>` asks the session model for the optimal team of up to `maxWorkers` workers (default 3) plus a verifier. With `-np 4`, set `maxActiveTurns` to 4 (or `--workers 3` for a one-off cap) so every member slot can be used; requests beyond the slot count wait in `llama-server`'s queue. To keep a stronger session model as the coordinator while members use llama.cpp, set `"swarmModel": "llamacpp/qwen3.5-9b"` in `swarm.json` or pass `--model llamacpp/qwen3.5-9b` to `/swarm`. Without `pi install`, load the extension for one session with `pi -e git:github.com/sethforprivacy/pi-swarm`.
 
 `/swarm` commands and shortcuts work while the coordinator is busy. With a subcommand typed out in full, the first `Enter` accepts the menu's suggestion and the second runs it.
 
@@ -166,4 +166,4 @@ Read the board: @verifier signed off in #14. Propose the merge and call swarm_fi
 
 Stop `llama-server` with `Ctrl+C`. The cached model (9.5 GB) stays for the next start. `llama-server --cache-list` shows what `-hf` has downloaded, and deleting `~/.cache/huggingface/hub/models--unsloth--Qwen3.5-9B-GGUF` frees the space.
 
-To undo the Pi side too, run `pi remove git:github.com/huggingface/pi-swarm` and delete the `llamacpp` entry from `~/.pi/agent/models.json`. A run's branches (`swarm/<run-id>/…`) and its folder under `.pi/swarms/` stay in the project until you delete them.
+To undo the Pi side too, run `pi remove git:github.com/sethforprivacy/pi-swarm` and delete the `llamacpp` entry from `~/.pi/agent/models.json`. A run's branches (`swarm/<run-id>/…`) and its folder under `.pi/swarms/` stay in the project until you delete them.

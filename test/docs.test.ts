@@ -196,7 +196,7 @@ describe("quickstart", () => {
 
 describe("install and paths", () => {
 	it("every page installs the extension from its repository, never from a local path", () => {
-		expect(SOURCE).toBe("git:github.com/huggingface/pi-swarm");
+		expect(SOURCE).toBe("git:github.com/sethforprivacy/pi-swarm");
 		for (const p of PAGES) {
 			expect(page[p], p).toMatch(new RegExp(`^pi install ${SOURCE}$`, "m"));
 			for (const [, src] of page[p].matchAll(/pi (?:install|-e) (\S+)/g)) {

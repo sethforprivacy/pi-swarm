@@ -1,5 +1,7 @@
-// Turning the coordinator's swarm_plan call into a SwarmPlan bound to the session's model.
+// Turning the coordinator's swarm_plan call into a SwarmPlan bound to the swarm's model.
 import type { HostedModel, PlanMember, SwarmPlan } from "./types.ts";
+
+export const DEFAULT_MAX_WORKERS = 3;
 
 /** The parts of Pi's model object the swarm needs. */
 export interface SessionModel {
@@ -18,7 +20,7 @@ export interface PlanInput {
 
 const THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
-/** The session's model as the swarm sees it. An HF router id like `org/model:provider` splits into model and pin. */
+/** A Pi model as the swarm sees it. An HF router id like `org/model:provider` splits into model and pin. */
 export function hostedModelFrom(m: SessionModel): HostedModel {
 	const i = m.id.lastIndexOf(":");
 	const suffix = i > 0 ? m.id.slice(i + 1) : "";
@@ -46,19 +48,32 @@ export function estimateCost(model: HostedModel, members: number): number {
 	return (members * (60_000 * model.price.input + 8_000 * model.price.output)) / 1e6;
 }
 
+/** Replace the swarm model (keeping the session/coordinator model) and refresh the rough estimate. */
+export function withSwarmModel(plan: SwarmPlan, model: HostedModel): SwarmPlan {
+	const children = plan.members.filter((m) => m.role === "worker" || m.role === "verifier").length;
+	return { ...plan, model, estimatedCostUsd: estimateCost(model, children + 1) };
+}
+
 /**
- * Bind a swarm_plan call to the session's model. With git false (the folder is not in a git
+ * Bind a swarm_plan call to the swarm's model (`opts.coordinatorModel` records the user's session
+ * model when it differs; the coordinator stays on it). With git false (the folder is not in a git
  * repository) every member gets a subfolder of its own, whatever the plan asked for: worktrees need
  * a repository. With snapshot (a repository with no commits) shared members get worktrees: the
- * user's checkout has no history to land work on.
+ * user's checkout has no history to land work on. With maxWorkers, a plan with more workers than
+ * the cap is refused.
  */
 export function buildPlan(
 	input: PlanInput,
 	model: HostedModel,
-	opts: { git?: boolean; snapshot?: boolean } = {},
+	opts: { git?: boolean; snapshot?: boolean; maxWorkers?: number; coordinatorModel?: HostedModel } = {},
 ): SwarmPlan {
 	const git = opts.git ?? true;
 	const id = slug(input.id || input.goal);
+	const workerCount = input.members.filter((m) => m.role === "worker").length;
+	if (opts.maxWorkers !== undefined && workerCount > opts.maxWorkers)
+		throw new Error(
+			`This swarm allows at most ${opts.maxWorkers} worker${opts.maxWorkers === 1 ? "" : "s"}, but the plan has ${workerCount}. Merge or drop worker briefs.`,
+		);
 	const seen = new Set(["coordinator", "monitor"]);
 	const members: PlanMember[] = [
 		{
@@ -95,6 +110,7 @@ export function buildPlan(
 		id,
 		goal: input.goal.trim(),
 		model,
+		...(opts.coordinatorModel ? { coordinatorModel: opts.coordinatorModel } : {}),
 		members,
 		boardPath: `.pi/swarms/${id}-…/`,
 		estimatedCostUsd: estimateCost(model, children + 1),
@@ -148,13 +164,17 @@ const planExample = (git: boolean): string =>
 		],
 	});
 
-export const planningPrompt = (goal: string, opts: { git?: boolean } = {}): string =>
-	[
+export const planningPrompt = (goal: string, opts: { git?: boolean; maxWorkers?: number } = {}): string => {
+	const maxWorkers = Math.max(1, Math.floor(opts.maxWorkers ?? DEFAULT_MAX_WORKERS));
+	const workers = maxWorkers === 1 ? "1 worker" : `1-${maxWorkers} workers`;
+	return [
 		`Plan a swarm for this goal: ${goal}`,
 		"",
 		"Use at most 3 read or ls calls first, just enough to split the work. Then your reply must be one swarm_plan",
-		"tool call with a short id, the goal, and 2-4 members: workers that each own distinct files, and one verifier",
+		`tool call with a short id, the goal, ${workers} (pick the optimal number for this work: split only into`,
+		"genuinely independent pieces; use fewer for small tasks), and one verifier",
 		"that runs the committed tests and checks each requirement of the goal on the real program. Each brief names the owner's files, what done looks like, and who to @mention when finished.",
+		`Hard limit: at most ${maxWorkers} worker${maxWorkers === 1 ? "" : "s"}; each worker owns distinct files.`,
 		'A plan written as text does nothing: no swarm exists until swarm_plan returns "Started swarm".',
 		`Example arguments: ${planExample(opts.git !== false)}`,
 		...(opts.git === false
@@ -169,3 +189,4 @@ export const planningPrompt = (goal: string, opts: { git?: boolean } = {}): stri
 				]),
 		"Do not start editing yourself.",
 	].join("\n");
+};

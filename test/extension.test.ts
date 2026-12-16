@@ -1,14 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CombinedAutocompleteProvider, Editor, type SlashCommand, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { fixturePlan } from "../src/fixtures/gguf-peek.ts";
-import { createSwarmExtension, isSleep, type LiveSwarm, type SwarmFactory } from "../src/index.ts";
+import { createSwarmExtension, isSleep, type LiveSwarm, parseSwarmGoalArgs, type SwarmFactory } from "../src/index.ts";
 import { FixtureSource } from "../src/source.ts";
 import { type BoardEntry, ZERO_USAGE } from "../src/types.ts";
 import { plainTheme } from "../src/ui/plain.ts";
+import { CHANGE_MODEL_CHOICE } from "../src/ui/plan.ts";
 
 interface Message {
 	customType: string;
@@ -132,7 +133,7 @@ function renderTool(t: Tool, args: unknown, r: ToolResult | undefined, isPartial
 }
 
 // A recording stand-in for Pi's ExtensionAPI and context: enough to drive commands and tools.
-function fakePi() {
+function fakePi(options: { policy?: Record<string, unknown> } = {}) {
 	const log: string[] = [];
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 	const shortcuts = new Map<string, unknown>();
@@ -198,17 +199,41 @@ function fakePi() {
 			cwd,
 		},
 	);
+	if (options.policy) {
+		mkdirSync(join(cwd, ".pi"), { recursive: true });
+		writeFileSync(join(cwd, ".pi", "swarm.json"), JSON.stringify(options.policy));
+	}
+	const sessionModel = {
+		id: "Qwen/Qwen3.8-27B:wafer",
+		provider: "huggingface",
+		contextWindow: 262144,
+		maxTokens: 32768,
+		cost: { input: 0.06, output: 1.96 },
+	};
+	const qwenModel = {
+		id: "qwen4-35b-a3b",
+		provider: "vllm",
+		contextWindow: 1048576,
+		maxTokens: 65536,
+		cost: { input: 0, output: 0 },
+	};
+	const deepseekModel = {
+		id: "deepseek-v4.1-flash",
+		provider: "vllm",
+		contextWindow: 1048576,
+		maxTokens: 32768,
+		cost: { input: 0, output: 0 },
+	};
 	const ctx = {
 		hasUI: true,
 		cwd,
 		sessionManager: { getEntries: () => session },
-		model: {
-			id: "Qwen/Qwen3.8-27B:wafer",
-			provider: "huggingface",
-			contextWindow: 262144,
-			maxTokens: 32768,
-			cost: { input: 0.06, output: 1.96 },
+		model: sessionModel,
+		modelRegistry: {
+			getAvailable: () => [sessionModel, qwenModel, deepseekModel],
+			getAll: () => [sessionModel, qwenModel, deepseekModel],
 		},
+		scopedModels: [{ model: qwenModel }, { model: deepseekModel }],
 		ui: {
 			theme: plainTheme,
 			setWidget: (k: string, v: unknown) => widgets.set(k, v),
@@ -325,6 +350,86 @@ describe("extension wiring", () => {
 		expect(f.active()).toContain("swarm_plan");
 		expect(f.userMessages[0]).toContain("Build gguf-peek");
 		expect(f.userMessages[0]).toContain("swarm_plan");
+	});
+
+	describe("swarm worker cap and separate swarm model", () => {
+		it("parses the goal options for a run", () => {
+			expect(parseSwarmGoalArgs("--model vllm/qwen4-35b-a3b --workers 2 Build it")).toEqual({
+				goal: "Build it",
+				model: "vllm/qwen4-35b-a3b",
+				maxWorkers: 2,
+			});
+			expect(parseSwarmGoalArgs("Build it with qwen4-35b-a3b")).toEqual({ goal: "Build it with qwen4-35b-a3b" });
+			expect(parseSwarmGoalArgs("--workers=0 Build it").error).toMatch(/whole number/);
+			expect(parseSwarmGoalArgs("--bogus Build it").error).toMatch(/Unknown option/);
+		});
+
+		it("the session model picks the optimal worker count up to the cap in swarm.json", async () => {
+			const f = fakePi({ policy: { maxWorkers: 2 } });
+			await f.commands.get("swarm")?.handler("Build gguf-peek", f.ctx);
+			expect(f.userMessages[0]).toContain("1-2 workers");
+			expect(f.userMessages[0]).toContain("at most 2 workers");
+			await f.swarmPlan();
+			expect(f.seen.opts!.plan.model).toMatchObject({ provider: "huggingface" });
+		});
+
+		it("reads the swarm model from .pi/swarm.json while the session keeps its own model", async () => {
+			const f = fakePi({ policy: { swarmModel: "vllm/qwen4-35b-a3b" } });
+			await f.swarmPlan();
+			const plan = f.seen.opts!.plan;
+			expect(plan.model).toMatchObject({ provider: "vllm", model: "qwen4-35b-a3b" });
+			expect(plan.coordinatorModel).toMatchObject({
+				provider: "huggingface",
+				model: "Qwen/Qwen3.8-27B",
+				pin: "wafer",
+			});
+			expect(f.card()).toContain("swarm      qwen4-35b-a3b");
+			expect(f.card()).toContain("coordinator stays on this model");
+		});
+
+		it("reads the swarm model named in the goal prompt", async () => {
+			const f = fakePi();
+			await f.swarmPlan("Build gguf-peek with qwen4-35b-a3b");
+			expect(f.seen.opts!.plan.model).toMatchObject({ provider: "vllm", model: "qwen4-35b-a3b" });
+			expect(f.seen.opts!.plan.coordinatorModel).toMatchObject({ provider: "huggingface" });
+		});
+
+		it("accepts --model and --workers on /swarm and refuses a plan over the cap", async () => {
+			const f = fakePi();
+			await f.commands.get("swarm")?.handler("--model vllm/qwen4-35b-a3b --workers 1 Build small task", f.ctx);
+			expect(f.userMessages[0]).toContain("Plan a swarm for this goal: Build small task");
+			expect(f.userMessages[0]).toContain("1 worker");
+			expect(f.userMessages[0]).toContain("at most 1 worker");
+			// The fixture plan has two workers.
+			await expect(f.swarmPlan()).rejects.toThrow(/at most 1 worker/);
+		});
+
+		it("the plan card's Change swarm model picker swaps only the members' model", async () => {
+			const f = fakePi();
+			let stage = 0;
+			f.answer((choices) => {
+				if (stage === 0 && choices.includes(CHANGE_MODEL_CHOICE)) {
+					stage = 1;
+					return CHANGE_MODEL_CHOICE;
+				}
+				if (stage === 1) {
+					const picked = choices.find((c) => c === "vllm/qwen4-35b-a3b");
+					if (picked) {
+						stage = 2;
+						return picked;
+					}
+				}
+				return choices[0];
+			});
+			const r = await f.swarmPlan();
+			const plan = f.seen.opts!.plan;
+			expect(plan.model).toMatchObject({ provider: "vllm", model: "qwen4-35b-a3b" });
+			expect(plan.coordinatorModel).toMatchObject({ provider: "huggingface", model: "Qwen/Qwen3.8-27B" });
+			expect(f.selects.some((c) => c.includes(CHANGE_MODEL_CHOICE))).toBe(true);
+			expect(f.selects.some((c) => c.includes("vllm/qwen4-35b-a3b"))).toBe(true);
+			expect(f.notes.some((n) => n.includes("Swarm members will run on qwen4-35b-a3b"))).toBe(true);
+			expect(r.content[0]?.text).toMatch(/Started swarm/);
+		});
 	});
 
 	it("swarm_plan shows the plan, and Start launches the swarm, tray and coordinator tools", async () => {

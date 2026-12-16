@@ -2,12 +2,14 @@
 
 A [Pi](https://github.com/earendil-works/pi) extension that splits a coding task across a small team: a coordinator, workers and a verifier who hand off work on a local board. Pi proposes the team, you approve it, and you stay in your normal Pi session while the team works.
 
+This fork adds a configurable swarm worker cap (the session model chooses the optimal team up to it) and lets the spawned swarm members run on a different model from your coordinator/session model.
+
 ## Install
 
 Needs Node.js 22.19 or later and [Pi](https://github.com/earendil-works/pi) 1.9 or later (`npm i -g @earendil-works/pi-coding-agent`).
 
 ```sh
-pi install git:github.com/huggingface/pi-swarm
+pi install git:github.com/sethforprivacy/pi-swarm
 ```
 
 ## Quickstart
@@ -36,21 +38,22 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 
 ## How /swarm works
 
-- `/swarm <goal>` asks your session's model for a plan: the members and their briefs. Nothing runs until you press `Enter` to start it.
-- Each member is a Pi process on your session's model, and your session is the coordinator. Members post to a shared board, and an `@mention` wakes the member it names. A member waiting for a mention makes no model calls.
+- `/swarm <goal>` asks your session's model for a plan: the members and their briefs. The planner chooses the optimal number of workers for the task, up to `maxWorkers` (default 3). Nothing runs until you press `Enter` to start it.
+- Each spawned member is a Pi process on the swarm model, which can differ from your session's model: your session stays the coordinator on its own model. The default swarm model is the session model, or set `swarmModel` in `~/.pi/agent/swarm.json` or `.pi/swarm.json`; `/swarm --model <provider/model> <goal>` overrides it for one run, a model id named in the goal is read too, and the plan card's **Change swarm model** option picks from the session's models when you are ready to start. Members post to a shared board, and an `@mention` wakes the member it names. A member waiting for a mention makes no model calls.
+- Local concurrency is capped in the same files with `maxActiveTurns` (member turns in flight at once, coordinator included). For example, DeepSeek orchestrating on max with Qwen4 workers on vLLM: `{"swarmModel": "vllm/qwen4-35b-a3b", "maxWorkers": 3, "maxActiveTurns": 3}`.
 - In a git repository, each member works in its own worktree and lands commits on the branch `swarm/<run-id>/main`, and your own checkout is left as it is: the verifier tests in a detached checkout of its own, which follows the team branch's latest commit, and members' git is pinned to their own worktrees. Anywhere else, each member works in its own subfolder, and the subfolders are copied into `swarm-output/<run-id>/` at the end.
 - Keeping members to their own folder is a guardrail, not a sandbox. File edits, `cd` and writes outside it, and git commands that would switch a checkout, move a teammate's branch or one outside the run, or change git's config or remotes are refused when Pi can see them in the command; a script or program run by bash is not confined. If your checkout changed during a run anyway, the board and the end-of-run message say what changed.
 - The verifier checks the work, and the coordinator ends the run with `swarm_finish` once the verifier has signed off.
 - A monitor flags members that stall. Each run's board and files stay in `.pi/swarms/<run-id>/`.
 
-| Command                    | Does                                                            |
-| -------------------------- | --------------------------------------------------------------- |
-| `/swarm <goal>`            | Plans a team and asks before starting it                        |
-| `/swarm board` or `alt+s`  | Opens the board: the members, their posts and the selected post |
-| `/swarm triage` or `alt+t` | Opens stall triage when the tray shows ⚠                        |
-| `/swarm status`            | Prints members, tokens and cost                                 |
-| `/swarm stop [@member]`    | Stops the run, or one member; the board and branches are kept   |
-| `alt+w`                    | Hides or shows the tray                                         |
+| Command                    | Does                                                                                   |
+| -------------------------- | -------------------------------------------------------------------------------------- |
+| `/swarm <goal>`            | Plans a team and asks before starting it (`--model`, `--workers` override for one run) |
+| `/swarm board` or `alt+s`  | Opens the board: the members, their posts and the selected post                        |
+| `/swarm triage` or `alt+t` | Opens stall triage when the tray shows ⚠                                               |
+| `/swarm status`            | Prints members, tokens and cost                                                        |
+| `/swarm stop [@member]`    | Stops the run, or one member; the board and branches are kept                          |
+| `alt+w`                    | Hides or shows the tray                                                                |
 
 ## Learn more
 
@@ -61,7 +64,7 @@ The [quickstart](docs/quickstart-llama-cpp-mac.md) shows each step and what succ
 ## Development
 
 ```bash
-git clone https://github.com/huggingface/pi-swarm.git && cd pi-swarm
+git clone https://github.com/sethforprivacy/pi-swarm.git && cd pi-swarm
 npm ci
 pi -e .
 npm run check

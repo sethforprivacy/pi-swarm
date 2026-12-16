@@ -19,6 +19,16 @@ export interface SwarmPolicy {
 	stallTriage: "shortcut" | "auto-open";
 	/** Most member turns in flight at once, coordinator included. Excess wakes queue. */
 	maxActiveTurns: number;
+	/**
+	 * Most workers the planner may put in a swarm (the verifier is not counted). The session
+	 * model picks the optimal number up to this cap.
+	 */
+	maxWorkers: number;
+	/**
+	 * Default model for swarm members, as a Pi-available model id (`provider/model` or a unique
+	 * bare model id), e.g. `vllm/qwen4-35b-a3b`. Unset: the session's model.
+	 */
+	swarmModel?: string;
 	/** Stop dispatching new turns once the run's cost reaches this many USD. */
 	budgetUsd?: number;
 	/** Limits on members' posts, enforced by post_message, and which posts wake whom. */
@@ -53,6 +63,7 @@ export const DEFAULT_POLICY: Readonly<SwarmPolicy> = Object.freeze({
 	userPosts: "via-coordinator",
 	stallTriage: "shortcut",
 	maxActiveTurns: 2,
+	maxWorkers: 3,
 	board: Object.freeze({ wake: ["mention"] }) as BoardRules,
 	warnMinutes: 10,
 	finalMinutes: 3,
@@ -103,6 +114,12 @@ export function applyPolicy(base: SwarmPolicy, raw: unknown, source: string, war
 		} else if (key === "maxActiveTurns") {
 			if (Number.isInteger(v) && (v as number) >= 1) out.maxActiveTurns = v as number;
 			else warn(`${source}: maxActiveTurns must be an integer ≥ 1`);
+		} else if (key === "maxWorkers") {
+			if (Number.isInteger(v) && (v as number) >= 1) out.maxWorkers = v as number;
+			else warn(`${source}: maxWorkers must be an integer ≥ 1`);
+		} else if (key === "swarmModel") {
+			if (typeof v === "string" && v.trim()) out.swarmModel = v.trim();
+			else warn(`${source}: swarmModel must be a non-empty model id`);
 		} else if (key === "board") {
 			out.board = boardRules(out.board, v, source, warn);
 		} else if (key === "timeLimitMinutes" || key === "warnMinutes" || key === "finalMinutes") {

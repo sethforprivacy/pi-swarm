@@ -14,6 +14,7 @@ import { hasCommit, repoRoot } from "./controller/git.ts";
 import { SCENES, type Scene } from "./fixtures/gguf-peek.ts";
 import { parseBash } from "./guard.ts";
 import { formatEntry, formatPage, postedText } from "./member.ts";
+import { type ModelContext, modelChoices, modelMention, resolveModelSpec } from "./models.ts";
 import {
 	buildPlan,
 	hostedModelFrom,
@@ -21,6 +22,7 @@ import {
 	planningPrompt,
 	relativeBriefs,
 	type SessionModel,
+	withSwarmModel,
 } from "./plan.ts";
 import { DEFAULT_POLICY, loadPolicy, type SwarmPolicy } from "./policy.ts";
 import { FixtureSource, type SwarmSource } from "./source.ts";
@@ -28,6 +30,8 @@ import {
 	addUsage,
 	type BoardEntry,
 	fromPiUsage,
+	fullModelId,
+	type HostedModel,
 	type MemberId,
 	type PiUsage,
 	type StallReport,
@@ -40,7 +44,7 @@ import {
 import { BoardView } from "./ui/board.ts";
 import { clip, defaultClock, type RenderKit } from "./ui/format.ts";
 import { plainKit } from "./ui/plain.ts";
-import { planLines, startChoices, toggleWorkspaces } from "./ui/plan.ts";
+import { CHANGE_MODEL_CHOICE, EDIT_BRIEF_CHOICE, planLines, startChoices, toggleWorkspaces } from "./ui/plan.ts";
 import { statusText, trayLines } from "./ui/tray.ts";
 import { TriageView } from "./ui/triage.ts";
 
@@ -56,6 +60,55 @@ export const SUBCOMMANDS: readonly { name: string; description: string }[] = [
 	{ name: "plan", description: "Start a saved plan for approval: /swarm plan <file.json>" },
 	{ name: "demo", description: `Load a fixture scene: ${SCENES.join(", ")}` },
 ];
+
+export interface GoalArgs {
+	goal: string;
+	/** Explicit `--model` / `--swarm-model` for this run. */
+	model?: string;
+	/** Explicit `--workers` / `--max-workers` cap for this run. */
+	maxWorkers?: number;
+	error?: string;
+}
+
+/**
+ * Split a `/swarm` goal from its leading options:
+ * `/swarm [--model <provider/model>] [--workers <max>] <goal>`.
+ * A model or worker cap mentioned in the goal itself is read later by the planner.
+ */
+export function parseSwarmGoalArgs(input: string): GoalArgs {
+	const parts = input.trim().split(/\s+/).filter(Boolean);
+	let model: string | undefined;
+	let maxWorkers: number | undefined;
+	let i = 0;
+	while (i < parts.length && parts[i]!.startsWith("--")) {
+		const raw = parts[i]!;
+		const eq = raw.indexOf("=");
+		const flag = eq >= 0 ? raw.slice(0, eq) : raw;
+		const take = (): string | undefined => {
+			if (eq >= 0) {
+				i++;
+				return raw.slice(eq + 1);
+			}
+			const value = parts[i + 1];
+			i += 2;
+			return value;
+		};
+		if (flag === "--model" || flag === "--swarm-model") {
+			const value = take();
+			if (!value) return { goal: "", error: "--model needs a model id, for example --model vllm/qwen4-35b-a3b" };
+			model = value;
+		} else if (flag === "--workers" || flag === "--max-workers") {
+			const value = take();
+			const n = Number(value);
+			if (!value || !Number.isInteger(n) || n < 1)
+				return { goal: "", error: "--workers needs a whole number of at least 1" };
+			maxWorkers = n;
+		} else {
+			return { goal: "", error: `Unknown option ${flag}. Usage: /swarm [--model <model>] [--workers <max>] <goal>` };
+		}
+	}
+	return { goal: parts.slice(i).join(" "), ...(model ? { model } : {}), ...(maxWorkers ? { maxWorkers } : {}) };
+}
 
 export function kitFor(theme: Theme): RenderKit {
 	return {
@@ -294,9 +347,76 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 		// The swarm charged with the coordinator's usage: the running one, or one that ended during the
 		// current turn (swarm_finish), so the finishing turn's cost still lands in its results.json.
 		let usageTarget: LiveSwarm | undefined;
-		// A planning turn started by /swarm <goal>: whether the model called swarm_plan, and whether it
-		// has been reminded once.
-		let planning: { goal: string; called: boolean; nudged: boolean } | undefined;
+		// A planning turn started by /swarm <goal>: whether the model called swarm_plan, whether it
+		// has been reminded once, and the per-run model/worker options from the command.
+		let planning:
+			| { goal: string; called: boolean; nudged: boolean; modelSpec?: string; maxWorkers: number }
+			| undefined;
+		const modelCtx = (ctx: ExtensionContext): ModelContext => ctx as unknown as ModelContext;
+		const hostedOf = (m: {
+			id: string;
+			provider: string;
+			contextWindow?: number;
+			maxTokens?: number;
+			cost?: { input?: number; output?: number };
+		}): HostedModel => hostedModelFrom(m as unknown as SessionModel);
+		const sessionHosted = (ctx: ExtensionContext): HostedModel | undefined =>
+			ctx.model ? hostedOf(ctx.model as unknown as SessionModel) : undefined;
+		/**
+		 * The swarm members' model: explicit --model, a model named in the goal prompt, the
+		 * `swarmModel` setting, then the session's model. Never changes the session's own model.
+		 */
+		const pickSwarmModel = (
+			ctx: ExtensionContext,
+			goal: string,
+			explicitSpec?: string,
+		): { model?: HostedModel; warning?: string } => {
+			const session = sessionHosted(ctx);
+			if (explicitSpec) {
+				const m = resolveModelSpec(modelCtx(ctx), explicitSpec);
+				if (m) return { model: hostedOf(m) };
+				return {
+					...(session ? { model: session } : {}),
+					warning: `Swarm model "${explicitSpec}" is not an available model; using ${session ? fullModelId(session) : "the session model"}.`,
+				};
+			}
+			const mentioned = modelMention(goal, modelCtx(ctx));
+			if (mentioned) return { model: hostedOf(mentioned) };
+			if (policy.swarmModel) {
+				const m = resolveModelSpec(modelCtx(ctx), policy.swarmModel);
+				if (m) return { model: hostedOf(m) };
+				return {
+					...(session ? { model: session } : {}),
+					warning: `swarm.json: swarmModel "${policy.swarmModel}" is not an available model; using ${session ? fullModelId(session) : "the session model"}.`,
+				};
+			}
+			return session ? { model: session } : {};
+		};
+		/** Ask for a different model for the spawned members; the session's model stays as it is. */
+		const chooseSwarmModel = async (plan: SwarmPlan, ctx: ExtensionContext): Promise<SwarmPlan | undefined> => {
+			const choices = modelChoices(modelCtx(ctx));
+			const labels = choices.map((m) => `${m.provider}/${m.id}`);
+			if (!labels.length) {
+				ctx.ui.notify(
+					"No selectable models are available; configure one in models.json or keep the current model.",
+					"warning",
+				);
+				return undefined;
+			}
+			const session = sessionHosted(ctx);
+			const title = `Swarm model for ${plan.id} (session stays on ${session ? fullModelId(session) : "its model"})`;
+			const picked = await ctx.ui.select(title, labels);
+			if (!picked) return undefined;
+			const found = choices[labels.indexOf(picked)];
+			if (!found) return undefined;
+			const next = hostedOf(found);
+			if (next.provider === plan.model.provider && fullModelId(next) === fullModelId(plan.model)) return undefined;
+			ctx.ui.notify(
+				`Swarm members will run on ${fullModelId(next)}; the session stays on ${session ? fullModelId(session) : "its model"}.`,
+				"info",
+			);
+			return withSwarmModel(plan, next);
+		};
 		// Set when a swarm tool has ended the coordinator's current turn: why, for the calls refused after
 		// it; and how many of the turn's model replies have ended since.
 		let turnEnd: string | undefined;
@@ -564,7 +684,12 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				const choices = startChoices(plan);
 				const choice = await ctx.ui.select(`Start swarm ${plan.id}?`, choices, { blockedKind: "permission" });
 				if (choice === choices[0]) return { plan, cardId };
-				if (choice === choices[1]) {
+				if (choice === CHANGE_MODEL_CHOICE) {
+					const next = await chooseSwarmModel(plan, ctx);
+					if (next) plan = next;
+					continue;
+				}
+				if (choice === EDIT_BRIEF_CHOICE) {
 					const editable = plan.members.filter((m) => m.role === "worker" || m.role === "verifier");
 					const who = await ctx.ui.select(
 						"Edit whose brief?",
@@ -581,7 +706,10 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 					}
 					continue;
 				}
-				if (!plan.noGit && !plan.snapshot && choice === choices[2]) {
+				const toggle = choices.find(
+					(c) => c !== choices[0] && c !== CHANGE_MODEL_CHOICE && c !== EDIT_BRIEF_CHOICE && c !== "Cancel",
+				);
+				if (!plan.noGit && !plan.snapshot && toggle && choice === toggle) {
 					plan = toggleWorkspaces(plan);
 					continue;
 				}
@@ -735,12 +863,17 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				if (!ctx.hasUI) throw new Error("swarm_plan needs the interactive UI so the user can approve the plan");
 				if (planning) planning.called = true;
 				if (!ctx.model) throw new Error("No model is selected");
+				const session = sessionHosted(ctx)!;
+				const picked = pickSwarmModel(ctx, (params as PlanInput).goal, planning?.modelSpec);
+				if (picked.warning) ctx.ui.notify(picked.warning, "warning");
+				if (!picked.model)
+					throw new Error("No swarm model is available; pick one with /model or set swarmModel in .pi/swarm.json");
 				const plan = await repoRelative(
-					buildPlan(
-						params as PlanInput,
-						hostedModelFrom(ctx.model as unknown as SessionModel),
-						await gitState(ctx.cwd),
-					),
+					buildPlan(params as PlanInput, picked.model, {
+						...(await gitState(ctx.cwd)),
+						maxWorkers: planning?.maxWorkers ?? policy.maxWorkers,
+						coordinatorModel: session,
+					}),
 					ctx,
 				);
 				// The card goes out as a partial result, which Pi draws in this tool's row right away, while
@@ -1074,7 +1207,7 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 			if (moved) ctx.ui.notify(moved, "warning");
 		};
 
-		const plan = async (goal: string, ctx: ExtensionContext) => {
+		const plan = async (raw: string, ctx: ExtensionContext) => {
 			if (running()) {
 				ctx.ui.notify("A swarm is already running. Open it with /swarm board, or stop it with /swarm stop.", "warning");
 				return;
@@ -1083,10 +1216,33 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				ctx.ui.notify("Pick a model first (for example --provider llamacpp --model qwen3.5-9b).", "warning");
 				return;
 			}
+			const parsed = parseSwarmGoalArgs(raw);
+			if (parsed.error) {
+				ctx.ui.notify(parsed.error, "warning");
+				return;
+			}
+			if (!parsed.goal) {
+				ctx.ui.notify("Usage: /swarm [--model <model>] [--workers <max>] <goal>", "info");
+				return;
+			}
+			if (parsed.model && !resolveModelSpec(modelCtx(ctx), parsed.model)) {
+				ctx.ui.notify(
+					`Unknown model "${parsed.model}". Use a model id available in Pi (provider/model, or a /model picker entry).`,
+					"warning",
+				);
+				return;
+			}
 			const { git } = await gitState(ctx.cwd);
 			pi.setActiveTools([...new Set([...pi.getActiveTools(), "swarm_plan"])]);
-			planning = { goal, called: false, nudged: false };
-			pi.sendUserMessage(planningPrompt(goal, { git }));
+			const maxWorkers = parsed.maxWorkers ?? policy.maxWorkers;
+			planning = {
+				goal: parsed.goal,
+				called: false,
+				nudged: false,
+				...(parsed.model ? { modelSpec: parsed.model } : {}),
+				maxWorkers,
+			};
+			pi.sendUserMessage(planningPrompt(parsed.goal, { git, maxWorkers }));
 		};
 
 		/**
@@ -1125,9 +1281,23 @@ export function createSwarmExtension(factory: SwarmFactory = defaultFactory) {
 				ctx.ui.notify(`Could not read plan ${file}: ${(err as Error).message}`, "warning");
 				return;
 			}
+			const picked = pickSwarmModel(ctx, input.goal);
+			if (picked.warning) ctx.ui.notify(picked.warning, "warning");
+			if (!picked.model) {
+				ctx.ui.notify(
+					"No swarm model is available; pick one with /model or set swarmModel in .pi/swarm.json.",
+					"warning",
+				);
+				return;
+			}
+			const session = sessionHosted(ctx);
 			const approved = await confirmPlan(
 				await repoRelative(
-					buildPlan(input, hostedModelFrom(ctx.model as unknown as SessionModel), await gitState(ctx.cwd)),
+					buildPlan(input, picked.model, {
+						...(await gitState(ctx.cwd)),
+						maxWorkers: policy.maxWorkers,
+						...(session ? { coordinatorModel: session } : {}),
+					}),
 					ctx,
 				),
 				ctx,

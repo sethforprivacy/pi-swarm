@@ -1,6 +1,6 @@
 // The model line under the tray: model, route, turn limit, tokens and spend.
 import type { SwarmPolicy } from "../policy.ts";
-import { fullModelId, type HostedModel, promptTokens, type SwarmSnapshot, totals } from "../types.ts";
+import { fullModelId, type HostedModel, hasSplitModels, promptTokens, type SwarmSnapshot, totals } from "../types.ts";
 import { clip, type Th, tokens, usd } from "./format.ts";
 
 /** The route, and for the HF router whether it is pinned to one provider. */
@@ -15,7 +15,9 @@ export function modelLine(t: Th, snap: SwarmSnapshot, policy: SwarmPolicy, width
 	const u = totals(snap.members);
 	const spend = policy.budgetUsd ? `${usd(u.costUsd)} of ${usd(policy.budgetUsd)}` : usd(u.costUsd);
 	const parts = [
-		fullModelId(m),
+		...(hasSplitModels(snap.plan)
+			? [`session ${fullModelId(snap.plan.coordinatorModel!)}`, `swarm ${fullModelId(m)}`]
+			: [fullModelId(m)]),
 		routeLabel(m),
 		`≤${policy.maxActiveTurns} turns at once`,
 		`↑${tokens(promptTokens(u))} ↓${tokens(u.output)}`,
@@ -28,5 +30,8 @@ export function modelLine(t: Th, snap: SwarmSnapshot, policy: SwarmPolicy, width
 export function modelSummary(snap: SwarmSnapshot, policy: SwarmPolicy): string {
 	const u = totals(snap.members);
 	const spend = policy.budgetUsd ? `${usd(u.costUsd)} of ${usd(policy.budgetUsd)}` : usd(u.costUsd);
-	return `${fullModelId(snap.plan.model)} · ${snap.plan.model.route} · ${spend}`;
+	const model = hasSplitModels(snap.plan)
+		? `session ${fullModelId(snap.plan.coordinatorModel!)} · swarm ${fullModelId(snap.plan.model)}`
+		: fullModelId(snap.plan.model);
+	return `${model} · ${snap.plan.model.route} · ${spend}`;
 }

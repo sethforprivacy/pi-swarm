@@ -11,6 +11,7 @@ describe("policy", () => {
 			userPosts: "via-coordinator",
 			stallTriage: "shortcut",
 			maxActiveTurns: 2,
+			maxWorkers: 3,
 			board: { wake: ["mention"] },
 			warnMinutes: 10,
 			finalMinutes: 3,
@@ -50,15 +51,33 @@ describe("policy", () => {
 		const warnings: string[] = [];
 		const p = applyPolicy(
 			{ ...DEFAULT_POLICY },
-			{ merge: "coordinator", stallTriage: "sometimes", maxActiveTurns: 0, budgetUsd: 2, extra: 1 },
+			{
+				merge: "coordinator",
+				stallTriage: "sometimes",
+				maxActiveTurns: 0,
+				maxWorkers: 2,
+				swarmModel: " vllm/qwen4-35b-a3b ",
+				budgetUsd: 2,
+				extra: 1,
+			},
 			"test",
 			(m) => warnings.push(m),
 		);
 		expect(p.merge).toBe("coordinator");
 		expect(p.stallTriage).toBe("shortcut");
 		expect(p.maxActiveTurns).toBe(2);
+		expect(p.maxWorkers).toBe(2);
+		expect(p.swarmModel).toBe("vllm/qwen4-35b-a3b");
 		expect(p.budgetUsd).toBe(2);
 		expect(warnings).toHaveLength(3);
+		const badWorkers: string[] = [];
+		const badModel: string[] = [];
+		expect(applyPolicy({ ...DEFAULT_POLICY }, { maxWorkers: 0 }, "x", (m) => badWorkers.push(m)).maxWorkers).toBe(3);
+		expect(badWorkers).toEqual(["x: maxWorkers must be an integer ≥ 1"]);
+		expect(
+			applyPolicy({ ...DEFAULT_POLICY }, { swarmModel: "  " }, "x", (m) => badModel.push(m)).swarmModel,
+		).toBeUndefined();
+		expect(badModel).toEqual(["x: swarmModel must be a non-empty model id"]);
 	});
 
 	it("layers the project file over the personal file", () => {
@@ -68,11 +87,17 @@ describe("policy", () => {
 		mkdirSync(join(cwd, ".pi"), { recursive: true });
 		writeFileSync(
 			join(home, ".pi", "agent", "swarm.json"),
-			JSON.stringify({ merge: "coordinator", maxActiveTurns: 3 }),
+			JSON.stringify({ merge: "coordinator", maxActiveTurns: 3, maxWorkers: 4, swarmModel: "vllm/qwen4-35b-a3b" }),
 		);
 		writeFileSync(join(cwd, ".pi", "swarm.json"), JSON.stringify({ userPosts: "direct", maxActiveTurns: 4 }));
 		const p = loadPolicy(cwd, () => {}, home);
-		expect(p).toMatchObject({ merge: "coordinator", userPosts: "direct", maxActiveTurns: 4 });
+		expect(p).toMatchObject({
+			merge: "coordinator",
+			userPosts: "direct",
+			maxActiveTurns: 4,
+			maxWorkers: 4,
+			swarmModel: "vllm/qwen4-35b-a3b",
+		});
 	});
 
 	it("survives malformed JSON", () => {

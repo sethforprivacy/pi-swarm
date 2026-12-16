@@ -6,7 +6,7 @@ import type { HostedModel } from "../src/types.ts";
 import { BoardView } from "../src/ui/board.ts";
 import { clip, duration, type RenderKit, type Th, tokens, usd } from "../src/ui/format.ts";
 import { plainKit } from "../src/ui/plain.ts";
-import { planLines, SNAPSHOT_NOTICE, startChoices, toggleWorkspaces } from "../src/ui/plan.ts";
+import { CHANGE_MODEL_CHOICE, planLines, SNAPSHOT_NOTICE, startChoices, toggleWorkspaces } from "../src/ui/plan.ts";
 import { statusText, trayLines } from "../src/ui/tray.ts";
 import { TriageView } from "../src/ui/triage.ts";
 
@@ -85,6 +85,26 @@ describe("screen text", () => {
 		expect(text).not.toMatch(/unpinned|^cost/m);
 	});
 
+	it("plan card shows a session model different from the swarm model", () => {
+		const plan = {
+			...fixturePlan(),
+			coordinatorModel: {
+				provider: "vllm",
+				model: "deepseek-v4.1-flash",
+				route: "vllm",
+				contextWindow: 1_048_576,
+				maxOutputTokens: 32_768,
+				price: { input: 0, output: 0 },
+			},
+		};
+		const text = plain(planLines(plainKit, plan, policy, { expanded: true, started: false }, 148));
+		expect(text).toContain("swarm      qwen3.5-9b · llamacpp for every member and retry · 66k context");
+		expect(text).toContain("session    deepseek-v4.1-flash · vllm · coordinator stays on this model · 1.05M context");
+		expect(text).not.toContain("model      qwen3.5-9b");
+		const started = plain(planLines(plainKit, plan, policy, { expanded: false, started: true }, 148));
+		expect(started).toContain("qwen3.5-9b (session deepseek-v4.1-flash)");
+	});
+
 	it("plan collapses to one line after start", () => {
 		const lines = planLines(plainKit, fixturePlan(), policy, { expanded: false, started: true }, 148);
 		expect(lines).toHaveLength(1);
@@ -97,7 +117,8 @@ describe("screen text", () => {
 		expect(startChoices(plan)[0]).toContain("creates 2 worktrees");
 		const shared = toggleWorkspaces(plan);
 		expect(startChoices(shared)[0]).not.toContain("worktrees");
-		expect(startChoices(shared)[2]).toBe("Use a git worktree per editing worker");
+		expect(startChoices(plan)[1]).toBe(CHANGE_MODEL_CHOICE);
+		expect(startChoices(shared).at(-2)).toBe("Use a git worktree per editing worker");
 		expect(toggleWorkspaces(shared).members).toEqual(plan.members);
 	});
 
@@ -106,7 +127,7 @@ describe("screen text", () => {
 		const text = plain(planLines(plainKit, plan, policy, { expanded: true, started: false }, 148));
 		expect(text).toContain(SNAPSHOT_NOTICE);
 		expect(text).toContain("git worktree per member, your checkout untouched");
-		expect(startChoices(plan)).toEqual([startChoices(plan)[0], "Edit a brief", "Cancel"]);
+		expect(startChoices(plan)).toEqual([startChoices(plan)[0], CHANGE_MODEL_CHOICE, "Edit a brief", "Cancel"]);
 		expect(plain(planLines(plainKit, fixturePlan(), policy, { expanded: true, started: false }, 148))).not.toContain(
 			SNAPSHOT_NOTICE,
 		);
