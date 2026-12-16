@@ -248,7 +248,14 @@ function fakePi(options: { policy?: Record<string, unknown> } = {}) {
 	};
 	const ext = createSwarmExtension(fakeFactory(log, seen));
 	ext(pi as never);
-	handlers.get("session_start")?.({}, ctx);
+	// Isolate the test from the user's ~/.pi/agent/swarm.json (which may set swarmModel/maxWorkers).
+	const prevHome = process.env.HOME;
+	process.env.HOME = cwd;
+	try {
+		handlers.get("session_start")?.({}, ctx);
+	} finally {
+		process.env.HOME = prevHome;
+	}
 	const plan = fixturePlan("Build gguf-peek");
 	const planArgs = (goal = "Build gguf-peek") => ({
 		id: "gguf-peek",

@@ -16,6 +16,8 @@ export const DEFAULT_RULES: MonitorRules = { silentMs: 5 * 60_000, repeatedFailu
 export interface MemberActivity {
 	id: MemberId;
 	state: MemberState;
+	/** A wake is queued for this member, waiting for a free turn slot (maxActiveTurns). */
+	queued?: boolean;
 	/** Last board post, or turn start if it has not posted since. */
 	lastProgressAt: number;
 	/** Signatures of recent failed tool calls, newest last; cleared by a successful call. */
@@ -77,7 +79,9 @@ export function checkMonitor(input: MonitorInput, rules: MonitorRules = DEFAULT_
 	const { now } = input;
 	const ts = new Map(input.posts.map((p) => [p.seq, p.ts]));
 	const rewake = input.members
-		.filter((m) => m.state === "waiting" && m.unread.some((s) => now - (ts.get(s) ?? now) > rules.unreadMs))
+		.filter(
+			(m) => m.state === "waiting" && !m.queued && m.unread.some((s) => now - (ts.get(s) ?? now) > rules.unreadMs),
+		)
 		.map((m) => m.id);
 	if (input.done) return { rewake };
 
@@ -94,7 +98,10 @@ export function checkMonitor(input: MonitorInput, rules: MonitorRules = DEFAULT_
 		}
 		if (repeated) hit.push(`same failing tool call ≥ ${rules.repeatedFailures}×`);
 		const staleUnread = m.unread.filter((s) => now - (ts.get(s) ?? now) > rules.unreadMs * 2);
-		if (m.state === "waiting" && staleUnread.length) hit.push(`mention unread > ${fmtMin(rules.unreadMs * 2)}`);
+		// A queued wake is waiting for a turn slot (maxActiveTurns), not stalled: the turn limit holds it,
+		// and its unread posts will be read as soon as it starts.
+		if (m.state === "waiting" && !m.queued && staleUnread.length)
+			hit.push(`mention unread > ${fmtMin(rules.unreadMs * 2)}`);
 		if (!hit.length) continue;
 		const names = Object.keys(waiting).map((w) => `@${w}`);
 		const who = names.length
@@ -123,7 +130,7 @@ export function checkMonitor(input: MonitorInput, rules: MonitorRules = DEFAULT_
 
 	// Nobody can run: every member is parked with nothing unread, yet the coordinator hasn't reported done.
 	const live = input.members.filter((m) => m.state !== "stopped" && m.state !== "killed" && m.state !== "rules");
-	if (live.length && live.every((m) => m.state === "waiting" && !m.unread.length)) {
+	if (live.length && live.every((m) => m.state === "waiting" && !m.queued && !m.unread.length)) {
 		// Measure from the last member post: the monitor's own alerts and system notices are not progress,
 		// so they neither reset the idle clock nor change the blocker's key.
 		const meaningful = [...input.posts]

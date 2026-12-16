@@ -77,6 +77,22 @@ describe("LocalBoard", () => {
 		expect(board.unreadFor("worker-1")).toEqual([late.seq]);
 	});
 
+	it("keeps mentions in a quiet alert from becoming recipients or unread", () => {
+		const board = new LocalBoard(tmp(), ROSTER);
+		const alert = board.postSync("monitor", {
+			kind: "alert",
+			to: [],
+			parseMentions: false,
+			text: "Stall: @worker-1 is waiting on @verifier, which hasn't posted for 2m and hasn't read #2, #3.",
+		});
+		expect(alert.to).toEqual([]);
+		expect(alert.wake).toBeUndefined();
+		expect(board.unreadFor("worker-1")).toEqual([]);
+		expect(board.unreadFor("verifier")).toEqual([]);
+		// Normal posts still parse mentions into recipients.
+		expect(board.postSync("monitor", { text: "@worker-1 ping" }).to).toEqual(["worker-1"]);
+	});
+
 	it("notifies subscribers of each post", () => {
 		const board = new LocalBoard(tmp(), ROSTER);
 		const seen: BoardEntry[] = [];

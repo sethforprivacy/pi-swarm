@@ -65,6 +65,16 @@ describe("checkMonitor", () => {
 		expect(second.stall?.rules).toEqual(["mention unread > 2m"]);
 	});
 
+	it("does not flag a queued wake waiting for a turn slot as stalled, and does not call it idle", () => {
+		const posts = [post(1, "coordinator", ["worker-1"], NOW - 3 * MIN)];
+		const f = checkMonitor(input([member("worker-1", { queued: true, unread: [1] })], posts));
+		expect(f).toEqual({ rewake: [] });
+		const old = [post(1, "worker-1", [], NOW - 6 * MIN)];
+		expect(
+			checkMonitor(input([member("worker-1", { queued: true }), member("verifier", { queued: true })], old)).stall,
+		).toBeUndefined();
+	});
+
 	it("alerts when every member is parked with nothing unread and the swarm isn't done", () => {
 		const posts = [post(1, "worker-1", [], NOW - 6 * MIN)];
 		const f = checkMonitor(input([member("worker-1"), member("verifier")], posts));

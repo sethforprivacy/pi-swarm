@@ -1177,6 +1177,7 @@ export class SwarmController implements SwarmSource {
 		if (this.stuckEnd) return;
 		if (m.turnActive || m.queued) return;
 		m.queued = true;
+		m.activity = "queued · waiting for a free turn slot";
 		this.queue.push(id);
 		this.pump();
 	}
@@ -1524,6 +1525,8 @@ export class SwarmController implements SwarmSource {
 		m.turns++;
 		m.state = "working";
 		m.activity = "woken";
+		// The member is running now: a stall alert about it is no longer true, even before it posts.
+		if (this.stall?.member === m.plan.id) this.clearStall();
 		m.lastProgressAt = this.clock();
 		m.cursorAtTurn = this.board.cursors.get(m.plan.id) ?? 0;
 		m.lastError = undefined;
@@ -1638,6 +1641,7 @@ export class SwarmController implements SwarmSource {
 				members: [...this.members.values()].map((m) => ({
 					id: m.plan.id,
 					state: m.state,
+					queued: m.queued,
 					lastProgressAt: m.lastProgressAt,
 					failedCalls: m.failedCalls,
 					unread: this.board.unreadFor(m.plan.id),
@@ -1655,7 +1659,9 @@ export class SwarmController implements SwarmSource {
 			const r = finding.stall;
 			const text = `Stall: ${r.summary} Rules hit: ${r.rules.join(", ")}. Press alt+t or run /swarm triage.`;
 			const author = this.board.roster.includes("monitor") ? "monitor" : "system";
-			const entry = this.board.postSync(author, { kind: "alert", text });
+			// Alert text names members for readability; it must not parse those names into recipients, or
+			// the alert itself wakes a parked member and adds unread posts while it waits for a slot.
+			const entry = this.board.postSync(author, { kind: "alert", to: [], parseMentions: false, text });
 			this.stall = { ...r, alertSeq: entry.seq };
 			this.stalls.push({ member: r.member, rules: r.rules, at: new Date(now).toISOString(), alertSeq: entry.seq });
 			this.phase = "stalled";

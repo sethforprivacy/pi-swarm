@@ -11,6 +11,8 @@ export interface BoardDraft {
 	kind?: PostKind;
 	text: string;
 	ref?: number;
+	/** Default true: @names in `text` become recipients. Alerts for the user set false so they wake no member. */
+	parseMentions?: boolean;
 }
 
 export interface BoardPage {
@@ -134,7 +136,7 @@ export class LocalBoard implements BoardBackend {
 			text,
 			...(draft.ref ? { ref: draft.ref } : {}),
 		};
-		entry.to = this.recipients(entry);
+		entry.to = draft.parseMentions === false ? to : this.recipients(entry);
 		const wake = this.wakeesFor(entry);
 		if (wake.length !== entry.to.length) entry.wake = wake;
 		appendFileSync(this.file, `${JSON.stringify(entry)}\n`);
